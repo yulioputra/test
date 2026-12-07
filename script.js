@@ -120,7 +120,8 @@ document.addEventListener("DOMContentLoaded", function () {
             id: "ORD-" + Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 256).toString(16).toUpperCase().padStart(2, "0"),
             time: new Date().toISOString(),
             total: subtotal - (disc.ok ? disc.amount : 0),
-            status: "Menunggu Konfirmasi WhatsApp",
+            status: "Menunggu Konfirmasi",
+            cancellationReason: "", cancellationTime: "",
             owner: body.owner ? String(body.owner) : null
         }, info, { items: items });
 
@@ -133,7 +134,8 @@ document.addEventListener("DOMContentLoaded", function () {
         return order;
     }
 
-    const ORDER_STATUSES = ["Menunggu Konfirmasi WhatsApp", "Diproses", "Dikirim", "Selesai", "Dibatalkan"];
+    const ORDER_STATUSES = ["Menunggu Konfirmasi", "Diproses", "Dikirim", "Selesai"];
+    const CUSTOMER_CANCEL_STATUS = "Dibatalkan";
     function statusClass(st) { return { "Diproses": "proses", "Dikirim": "kirim", "Selesai": "selesai", "Dibatalkan": "batal" }[st] || "tunggu"; }
     async function api(path, options) {
         options = options || {};
@@ -190,21 +192,39 @@ document.addEventListener("DOMContentLoaded", function () {
         if (sm && method === "PUT") {
             needAdmin();
             const oid = decodeURIComponent(sm[1]);
-            if (ORDER_STATUSES.indexOf(body.status) === -1) throw httpError(400, "Status tidak valid.");
+            if (ORDER_STATUSES.indexOf(body.status) === -1) throw httpError(400, "Status tidak valid. Pembatalan hanya dapat dilakukan pelanggan.");
             const all = lsGet(LS_ORDERS, []);
             const o = all.find(x => x.id === oid);
             if (!o) throw httpError(404, "Pesanan tidak ditemukan.");
-            if (o.status === "Dibatalkan") throw httpError(409, "Pesanan yang sudah dibatalkan tidak bisa diubah.");
-            if (body.status === "Dibatalkan") {
-                o.items.forEach(it => { if (products[it.id]) localChangeStock(it.id, localStock(it.id) + it.qty, "Admin (" + ADMIN_USER + ")", "Pembatalan " + o.id); });
-            }
+            if (o.status === CUSTOMER_CANCEL_STATUS) throw httpError(409, "Pesanan yang sudah dibatalkan tidak bisa diubah.");
             o.status = body.status;
+            lsSet(LS_ORDERS, all);
+            return o;
+        }
+        const cancelMatch = route.match(/^\/orders\/([^/]+)\/cancel$/);
+        if (cancelMatch && method === "POST") {
+            if (admin) throw httpError(403, "Admin tidak dapat membatalkan pesanan melalui fitur pelanggan.");
+            const oid = decodeURIComponent(cancelMatch[1]);
+            const all = lsGet(LS_ORDERS, []);
+            const o = all.find(x => x.id === oid);
+            if (!o) throw httpError(404, "Pesanan tidak ditemukan.");
+            const ownsOrder = session ? o.owner === session.username : (!o.owner && getMyOrderIds().includes(oid));
+            if (!ownsOrder) throw httpError(403, "Anda tidak memiliki izin untuk membatalkan pesanan ini.");
+            if (o.status !== "Menunggu Konfirmasi" && o.status !== "Menunggu Konfirmasi WhatsApp") throw httpError(409, "Pesanan hanya bisa dibatalkan saat Menunggu Konfirmasi. Silakan hubungi admin.");
+            const reason = String(body.reason || "").trim().slice(0, 250);
+            if (reason.length < 3) throw httpError(400, "Alasan pembatalan wajib diisi.");
+            o.status = CUSTOMER_CANCEL_STATUS;
+            o.cancellationReason = reason;
+            o.cancellationTime = new Date().toISOString();
+            o.items.forEach(it => { if (products[it.id]) localChangeStock(it.id, localStock(it.id) + it.qty, "Pelanggan (" + o.customer + ")", "Pembatalan " + o.id); });
             lsSet(LS_ORDERS, all);
             return o;
         }
         if (route === "/orders" && method === "POST") return localCreateOrder(body);
         if (route === "/orders" && method === "GET") {
             const all = lsGet(LS_ORDERS, []);
+            all.forEach(o => { if (o.status === "Menunggu Konfirmasi WhatsApp") o.status = "Menunggu Konfirmasi"; });
+            lsSet(LS_ORDERS, all);
             if (admin) return all;
             if (session && query.get("owner") === session.username) return all.filter(o => o.owner === session.username);
             const ids = (query.get("ids") || "").split(",");
@@ -1022,7 +1042,8 @@ document.addEventListener("DOMContentLoaded", function () {
                     <div class="history-total">${o.discount ? `Diskon ${escapeHtml(o.voucher || "")}: -${rupiah(o.discount)} &bull; ` : ""}Total: ${rupiah(o.total)}</div>
                     <div class="history-actions">${isAdmin()
                         ? `<label>Ubah status <select class="order-status-select" data-id="${escapeHtml(o.id)}" ${o.status === "Dibatalkan" ? "disabled" : ""}>${ORDER_STATUSES.map(st => `<option ${st === o.status ? "selected" : ""}>${st}</option>`).join("")}</select></label>`
-                        : `<button type="button" class="reorder-btn" data-items="${escapeHtml(JSON.stringify(o.items.map(i => [i.id, i.qty])))}"><i class="fa-solid fa-rotate-right"></i> Pesan Lagi</button>`}</div>
+                        : `<button type="button" class="reorder-btn" data-items="${escapeHtml(JSON.stringify(o.items.map(i => [i.id, i.qty])))}"><i class="fa-solid fa-rotate-right"></i> Pesan Lagi</button>${o.status === "Menunggu Konfirmasi" ? ` <button type="button" class="cancel-order-btn" data-id="${escapeHtml(o.id)}"><i class="fa-solid fa-ban"></i> Batalkan Pesanan</button>` : ""}`}</div>
+                    ${o.status === "Dibatalkan" ? `<div class="history-detail"><strong>Alasan pembatalan:</strong> ${escapeHtml(o.cancellationReason || "Tidak tersedia")}<br><strong>Waktu pembatalan:</strong> ${o.cancellationTime ? formatTime(o.cancellationTime) : "Tidak tersedia"}</div>` : ""}
                     ${o.address || o.paymentMethod ? `<div class="history-detail">
                         ${o.phone ? `<div>HP: ${escapeHtml(o.phone)}</div>` : ""}
                         ${o.address ? `<div>Alamat: ${escapeHtml(o.address)}</div>` : ""}
@@ -1419,6 +1440,31 @@ document.addEventListener("DOMContentLoaded", function () {
     // Pesan lagi, ubah status pesanan (admin)
     // ============================================================
     document.addEventListener("click", e => {
+        const cancelBtn = e.target.closest(".cancel-order-btn");
+        if (cancelBtn) {
+            const oid = cancelBtn.dataset.id;
+            openDialog(`<h3><i class="fa-solid fa-ban"></i> Batalkan Pesanan</h3>
+                <p>Pembatalan hanya tersedia sebelum pesanan diproses.</p>
+                <label for="cancelReasonSelect">Alasan pembatalan</label>
+                <select id="cancelReasonSelect" class="form-input"><option value="">Pilih alasan</option><option>Salah memilih produk</option><option>Salah memasukkan alamat</option><option>Ingin mengubah pesanan</option><option>Berubah pikiran</option><option>Waktu pengiriman terlalu lama</option><option>Menemukan produk di tempat lain</option><option value="Lainnya">Alasan lainnya</option></select>
+                <label for="cancelReasonOther">Keterangan tambahan (wajib jika memilih alasan lainnya)</label>
+                <textarea id="cancelReasonOther" class="form-input" rows="3" maxlength="250" placeholder="Jelaskan alasan pembatalan..."></textarea>
+                <div class="custom-dialog-buttons"><button class="custom-dialog-btn btn-dialog-cancel" id="cancelOrderBack">Kembali</button><button class="custom-dialog-btn btn-dialog-confirm" id="confirmCancelOrder">Konfirmasi Pembatalan</button></div>`, "checkout");
+            bindClose("cancelOrderBack");
+            document.getElementById("confirmCancelOrder").onclick = async () => {
+                const selected = document.getElementById("cancelReasonSelect").value;
+                const other = document.getElementById("cancelReasonOther").value.trim();
+                const reason = selected === "Lainnya" ? other : selected;
+                if (!reason) { errorDialog("Alasan Belum Diisi", "Pilih alasan pembatalan. Jika memilih alasan lainnya, isi keterangannya."); return; }
+                try {
+                    await api("/orders/" + encodeURIComponent(oid) + "/cancel", { method: "POST", body: JSON.stringify({ reason }) });
+                    toast("Pesanan berhasil dibatalkan");
+                    await refreshStocks();
+                    showOrderHistory();
+                } catch (err) { errorDialog("Pembatalan Gagal", err); }
+            };
+            return;
+        }
         const b = e.target.closest(".reorder-btn"); if (!b) return;
         let added = 0;
         JSON.parse(b.dataset.items).forEach(([id, qty]) => {
