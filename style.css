@@ -1524,3 +1524,13 @@ color: #94a3b8;
     cursor: pointer;
 }
 .cancel-order-btn:hover { background: #ffe4e6; }
+
+/* Seleksi dan penghapusan riwayat pesanan */
+.history-bulk-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;margin:0 0 12px;background:var(--light-bg);border:1px solid var(--border-color);border-radius:var(--radius-md);font-size:.82rem;font-weight:700}
+.history-select-all,.history-order-pick{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
+.history-bulk-tools input,.history-order-pick input{width:17px;height:17px;accent-color:var(--primary);cursor:pointer}
+#historySelectedCount{margin-left:auto;color:var(--dark-muted)}
+.history-delete-selected{border:0;border-radius:999px;padding:7px 12px;background:#dc2626;color:#fff;font:inherit;font-size:.78rem;font-weight:800;cursor:pointer}
+.history-delete-selected:disabled{opacity:.45;cursor:not-allowed}
+.history-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.history-head .history-badge{margin-left:auto}

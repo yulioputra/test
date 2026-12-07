@@ -201,6 +201,20 @@ document.addEventListener("DOMContentLoaded", function () {
             lsSet(LS_ORDERS, all);
             return o;
         }
+        if (route === "/orders/delete" && method === "POST") {
+            const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(String))] : [];
+            if (!ids.length) throw httpError(400, "Pilih minimal satu riwayat untuk dihapus.");
+            const all = lsGet(LS_ORDERS, []);
+            const owned = all.filter(o => ids.includes(o.id) && (
+                admin || (session ? o.owner === session.username : (!o.owner && getMyOrderIds().includes(o.id)))
+            ));
+            if (owned.length !== ids.length) throw httpError(403, "Sebagian riwayat tidak ditemukan atau bukan milik Anda.");
+            const deleting = new Set(ids);
+            lsSet(LS_ORDERS, all.filter(o => !deleting.has(o.id)));
+            const mine = guestOrders().filter(o => !deleting.has(o.id));
+            lsSet(LS_MY_ORDERS, mine);
+            return { deleted: ids.length };
+        }
         const cancelMatch = route.match(/^\/orders\/([^/]+)\/cancel$/);
         if (cancelMatch && method === "POST") {
             if (admin) throw httpError(403, "Admin tidak dapat membatalkan pesanan melalui fitur pelanggan.");
@@ -1031,9 +1045,14 @@ document.addEventListener("DOMContentLoaded", function () {
         if (list.length === 0) {
             body = `<p style="text-align:center;margin:1.5rem 0;">Belum ada riwayat pesanan.</p>`;
         } else {
-            body = list.map(o => `
+            body = `<div class="history-bulk-tools">
+                <label class="history-select-all"><input type="checkbox" id="historySelectAll"> Pilih semua</label>
+                <span id="historySelectedCount">0 dipilih</span>
+                <button type="button" class="history-delete-selected" id="historyDeleteSelected" disabled><i class="fa-solid fa-trash-can"></i> Hapus pilihan</button>
+            </div>` + list.map(o => `
                 <div class="history-item">
                     <div class="history-head">
+                        <label class="history-order-pick"><input type="checkbox" class="history-order-checkbox" value="${escapeHtml(o.id)}" aria-label="Pilih pesanan ${escapeHtml(o.id)}"></label>
                         <strong>${escapeHtml(o.id)}</strong>
                         <span class="history-badge st-${statusClass(o.status)}">${escapeHtml(o.status)}</span>
                     </div>
@@ -1060,6 +1079,40 @@ document.addEventListener("DOMContentLoaded", function () {
                 <button class="custom-dialog-btn btn-dialog-confirm" id="dialogOkBtn">Tutup</button>
             </div>`, true);
         bindClose("dialogOkBtn");
+
+        const selectAll = document.getElementById("historySelectAll");
+        const count = document.getElementById("historySelectedCount");
+        const deleteBtn = document.getElementById("historyDeleteSelected");
+        const checkboxes = [...document.querySelectorAll(".history-order-checkbox")];
+        const updateSelection = () => {
+            const selected = checkboxes.filter(cb => cb.checked).length;
+            if (count) count.textContent = selected + " dipilih";
+            if (deleteBtn) deleteBtn.disabled = selected === 0;
+            if (selectAll) {
+                selectAll.checked = selected === checkboxes.length && checkboxes.length > 0;
+                selectAll.indeterminate = selected > 0 && selected < checkboxes.length;
+            }
+        };
+        checkboxes.forEach(cb => cb.addEventListener("change", updateSelection));
+        if (selectAll) selectAll.addEventListener("change", () => {
+            checkboxes.forEach(cb => { cb.checked = selectAll.checked; });
+            updateSelection();
+        });
+        if (deleteBtn) deleteBtn.addEventListener("click", () => {
+            const ids = checkboxes.filter(cb => cb.checked).map(cb => cb.value);
+            if (!ids.length) return;
+            openDialog(`<h3><i class="fa-solid fa-triangle-exclamation"></i> Hapus Riwayat?</h3>
+                <p>Anda akan menghapus <strong>${ids.length} riwayat pesanan</strong> yang dipilih. Tindakan ini tidak dapat dibatalkan.</p>
+                <div class="custom-dialog-buttons"><button class="custom-dialog-btn btn-dialog-cancel" id="cancelDeleteHistory">Kembali</button><button class="custom-dialog-btn btn-dialog-confirm" id="confirmDeleteHistory">Ya, Hapus</button></div>`, "checkout");
+            bindClose("cancelDeleteHistory");
+            document.getElementById("confirmDeleteHistory").onclick = async () => {
+                try {
+                    const result = await api("/orders/delete", { method: "POST", body: JSON.stringify({ ids }) });
+                    toast((result.deleted || ids.length) + " riwayat berhasil dihapus");
+                    showOrderHistory();
+                } catch (err) { errorDialog("Gagal Menghapus Riwayat", err); }
+            };
+        });
     }
 
     // ============================================================
